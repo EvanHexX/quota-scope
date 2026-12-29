@@ -571,6 +571,9 @@ The README must not claim a macOS download, installer, Homebrew cask, or auto-up
 
 ## 10. Manual smoke test (macOS)
 
+- With both providers enabled, check Appearance and Alerts with a weekly Codex window and a scoped Claude window. Each provider has its own Credits control. Toggle one, reorder rows, and reopen Settings. Verify the other provider keeps its choices and alert points. Check the Korean footers in light and dark mode.
+- Set different automatic refresh intervals and verify each provider follows its own schedule (minimum 10 seconds for Codex and 60 for Claude). Manual refresh still asks both providers, subject to Claude's cache and backoff. A Claude response with no recognized usage data keeps the last good rows marked stale. A Codex RPC reply missing both result and error reports an error immediately.
+
 - Menu bar icon appears; no Dock icon.
 - Left click opens and closes the popover; right click opens the menu.
 - `⌃⌥U` toggles the popover; refresh-all and pin hotkeys work when set.

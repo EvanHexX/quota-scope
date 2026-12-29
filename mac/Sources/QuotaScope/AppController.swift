@@ -17,6 +17,7 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate {
     private var popover: NSPopover?
     private var panel: NSPanel?
     private var timer: Timer?
+    private var nextPoll: [String: Date] = [:]
     private var pollInFlight: Task<Void, Never>?
     // Bumped when providers are rebuilt, so a poll of the old ones is ignored.
     private var generation = 0
@@ -62,14 +63,14 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate {
         if let warning = store.loadWarning { NSLog("QuotaScope: \(warning)") }
 
         initializeHotkeys()
-        scheduleTimer()
         refresh()
     }
 
     private func scheduleTimer() {
         timer?.invalidate()
-        timer = Timer.scheduledTimer(withTimeInterval: pollInterval(), repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.refresh() }
+        guard let deadline = nextPoll.values.min() else { return }
+        timer = Timer.scheduledTimer(withTimeInterval: max(0.1, deadline.timeIntervalSinceNow), repeats: false) { [weak self] _ in
+            Task { @MainActor in self?.refresh(automatic: true) }
         }
     }
 
@@ -138,7 +139,7 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate {
     func openSettings() {
         popover?.performClose(nil)
         settingsModel.loc = model.loc
-        settingsModel.rows = rowRefs()
+        settingsModel.rows = UsageRowRef.choices(currentUsages)
         settingsWindow.show()
     }
 
@@ -168,6 +169,8 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate {
 
     private func rebuildProviders() {
         rebuildPending = nil
+        timer?.invalidate()
+        nextPoll.removeAll()
         generation += 1
         pollInFlight?.cancel()
         pollInFlight = nil
@@ -177,7 +180,7 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate {
         usages = [:]
         Task { for provider in old { await provider.close() } }
         buildProviders()
-        scheduleTimer()
+        settingsModel.rows = []
         applyVisuals()
         refresh()
     }
@@ -194,15 +197,6 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate {
         }
     }
 
-    private func rowRefs() -> [UsageRowRef] {
-        currentUsages.flatMap { usage in
-            usage.rows.map {
-                UsageRowRef(providerId: usage.providerId, providerName: usage.displayName,
-                            label: $0.label, isPrimary: $0.isPrimary, scope: $0.scope)
-            }
-        }
-    }
-
     // MARK: providers
 
     private func buildProviders() {
@@ -215,17 +209,16 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate {
         for provider in providers {
             usages[provider.id] = .offline(provider.id, provider.displayName,
                                            "Waiting for \(provider.displayName) connection", .unavailable)
-            Task {
+            let sourceGeneration = generation
+            Task { [weak self] in
                 await provider.setUpdateHandler { [weak self] usage in
-                    Task { @MainActor in self?.update(usage) }
+                    Task { @MainActor in
+                        guard let self, self.generation == sourceGeneration else { return }
+                        self.update(usage)
+                    }
                 }
             }
         }
-    }
-
-    private func pollInterval() -> TimeInterval {
-        let seconds = providers.map { store.settings.provider($0.id).refreshSeconds }.min() ?? 60
-        return TimeInterval(max(10, seconds))
     }
 
     private var currentUsages: [ProviderUsage] {
@@ -233,9 +226,9 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate {
     }
 
     // A poll already running is the answer to a new request.
-    func refresh() {
+    func refresh(automatic: Bool = false) {
         guard pollInFlight == nil else { return }
-        pollInFlight = Task { await poll(reconnect: false) }
+        pollInFlight = Task { await poll(reconnect: false, automatic: automatic) }
     }
 
     func reconnect() {
@@ -248,12 +241,13 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate {
         pollInFlight = Task { await poll(reconnect: true) }
     }
 
-    private func poll(reconnect: Bool) async {
+    private func poll(reconnect: Bool, automatic: Bool = false) async {
         let generation = generation
         model.refreshing = true
         // One provider's failure must not affect the others.
         for provider in providers {
             guard generation == self.generation else { return }
+            if automatic, let due = nextPoll[provider.id], due > Date() { continue }
             if reconnect {
                 update(.offline(provider.id, provider.displayName, "Connecting to \(provider.displayName)...", .unavailable))
             }
@@ -273,7 +267,11 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate {
                 update(.offline(provider.id, provider.displayName,
                                 "\(provider.displayName) connection required: \(error)", .unavailable))
             }
+            let minimum = provider.id == "claude" ? 60 : 10
+            let seconds = max(minimum, store.settings.provider(provider.id).refreshSeconds)
+            nextPoll[provider.id] = Date().addingTimeInterval(TimeInterval(seconds))
         }
+        scheduleTimer()
         model.refreshing = false
         model.lastUpdate = Date()
         pollInFlight = nil
@@ -285,7 +283,7 @@ final class AppController: NSObject, NSPopoverDelegate, NSWindowDelegate {
         guard providers.contains(where: { $0.id == usage.providerId }) else { return }
         usages[usage.providerId] = usage
         applyVisuals()
-        settingsModel.rows = rowRefs()
+        settingsModel.rows = UsageRowRef.choices(currentUsages)
         // A poll checks once after its last provider, so both providers'
         // alerts share one notification; an update pushed between polls (a
         // Codex rolling update) is checked as it arrives.

@@ -60,6 +60,10 @@ while let line = readLine(strippingNewline: true) {
             FileHandle.standardError.write(Data("fake-codex: simulated failure\n".utf8))
             exit(3)
         }
+        if mode == "malformed", let id {
+            send(.object(JSONObject([("id", id)])))
+            continue
+        }
         reads += 1
         respond(id ?? .null, read)
         send(.object(JSONObject([("method", .string("account/rateLimits/updated")), ("params", update)])))

@@ -54,6 +54,19 @@ final class SettingsModel: ObservableObject {
         menuBarText = store.menuBarText
     }
 
+    var providerIds: [String] {
+        var seen: [String] = []
+        for row in rows where !seen.contains(where: { $0.caseInsensitiveCompare(row.providerId) == .orderedSame }) {
+            seen.append(row.providerId)
+        }
+        return seen
+    }
+
+    func ordered(_ providerId: String) -> [UsageRowRef] {
+        RowShapes.order(settings, providerId,
+                        rows.filter { $0.providerId.caseInsensitiveCompare(providerId) == .orderedSame }) { $0.label }
+    }
+
     var loadWarning: String? { store.loadWarning }
 
     // Re-read before the window shows: the popover can change the pin and the
@@ -476,7 +489,7 @@ private struct GeneralPage: View {
     private var menuBarRows: [Choice] {
         var result = model.rows
             .filter { !RowShapes.isCreditsRow($0.label) }
-            .map { Choice(key: RowShapes.key($0.providerId, $0.label),
+            .map { Choice(key: $0.id,
                           name: "\($0.providerName) · \(model.loc.rowLabel($0.providerId, $0.label, scope: $0.scope))") }
         let fixed = [MenuBarText.off, MenuBarText.highestWeekly, MenuBarText.highestOverall]
         if !fixed.contains(model.menuBarText), !result.contains(where: { $0.key == model.menuBarText }) {
@@ -556,11 +569,14 @@ private struct ProvidersPage: View {
     }
 }
 
+// Select the property wrapper on SDKs whose SwiftUI macro requires full Xcode.
+private typealias TextState = SwiftUI.State<String>
+
 // Saves on Enter or focus loss, not on every keystroke: a provider rebuild
 // restarts codex app-server.
 private struct CommandField: View {
     @Binding var value: String
-    @State private var text = ""
+    @TextState private var text = ""
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -643,22 +659,25 @@ private struct RowList: View {
                            "아직 표시할 행이 없습니다. 팝업을 한 번 열어 프로바이더 행을 받아오세요."))
                     .foregroundStyle(.secondary)
             }
-            ForEach(providerIds, id: \.self) { providerId in
-                let rows = ordered(providerId)
-                let shown = rows.filter { RowShapes.isVisible(model.settings, $0.providerId, $0.label, $0.isPrimary) }.count
-                Text(rows.first?.providerName ?? providerId)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                ForEach(rows.indices, id: \.self) { index in
-                    line(rows, index, rows[index], shown: shown)
+            ForEach(model.providerIds, id: \.self) { providerId in
+                let rows = model.ordered(providerId)
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(rows.first?.providerName ?? providerId)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    let shown = rows.filter { RowShapes.isVisible(model.settings, $0.providerId, $0.label, $0.isPrimary) }.count
+                    ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                        line(rows, index, row, shown: shown)
+                    }
                 }
+                .padding(.vertical, 4)
             }
         } header: {
             Text(mixMatch ? loc.t("Rows and shapes", "행별 표시와 모양") : loc.t("Rows to show", "표시할 행"))
         } footer: {
             VStack(alignment: .leading, spacing: 4) {
-                Text(loc.t("Clear a checkbox to drop that row from the popup and the menu bar tooltip. Every provider keeps at least one row, so its last checked row cannot be cleared.",
-                           "체크를 해제하면 해당 행이 팝업과 메뉴 막대 툴팁에서 빠집니다. 프로바이더마다 최소 한 행은 남아야 해서, 마지막으로 체크된 행은 해제할 수 없습니다."))
+                Text(loc.t("Choose at least one row per provider for the popup and menu bar tooltip.",
+                           "팝업과 메뉴 막대 툴팁에 표시할 행을 프로바이더마다 하나 이상 선택하세요."))
                 if mixMatch {
                     Text(loc.t("Bars take the full popup width; gauges sit two per line when they are next to each other, so reorder rows to pair the gauges you want side by side. Fill cards are two lines tall: they take the full width, or pair with a neighbouring fill card when the popup is in two columns, never with a gauge.",
                                "막대는 팝업 전체 폭을 쓰고, 게이지는 서로 이웃할 때만 한 줄에 두 개씩 배치됩니다. 나란히 두고 싶은 게이지는 순서를 옮겨 붙여 주세요. 채우기는 두 줄 높이 카드로, 전체 폭을 쓰거나 팝업이 2열일 때 이웃한 채우기 카드와만 짝을 이루며 게이지와는 짝을 이루지 않습니다."))
@@ -666,6 +685,8 @@ private struct RowList: View {
             }
             .font(.caption)
             .foregroundStyle(.secondary)
+            .lineLimit(nil)
+            .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -673,22 +694,9 @@ private struct RowList: View {
         model.settings.shapeTheme.caseInsensitiveCompare("MixMatch") == .orderedSame
     }
 
-    private var providerIds: [String] {
-        var seen: [String] = []
-        for row in model.rows where !seen.contains(where: { $0.caseInsensitiveCompare(row.providerId) == .orderedSame }) {
-            seen.append(row.providerId)
-        }
-        return seen
-    }
-
-    private func ordered(_ providerId: String) -> [UsageRowRef] {
-        RowShapes.order(model.settings, providerId,
-                        model.rows.filter { $0.providerId.caseInsensitiveCompare(providerId) == .orderedSame }) { $0.label }
-    }
-
     private func line(_ rows: [UsageRowRef], _ index: Int, _ row: UsageRowRef, shown: Int) -> some View {
         let loc = model.loc
-        let key = RowShapes.key(row.providerId, row.label)
+        let key = row.id
         let visible = RowShapes.isVisible(model.settings, row.providerId, row.label, row.isPrimary)
         return HStack {
             Toggle(isOn: Binding(get: { visible },
@@ -831,16 +839,17 @@ private struct RowAlertList: View {
                            "아직 표시할 행이 없습니다. 팝업을 한 번 열어 프로바이더 행을 받아오세요."))
                     .foregroundStyle(.secondary)
             }
-            ForEach(providerIds, id: \.self) { providerId in
-                let rows = RowShapes.order(model.settings, providerId,
-                                           model.rows.filter { $0.providerId.caseInsensitiveCompare(providerId) == .orderedSame }) { $0.label }
-                Text(rows.first?.providerName ?? providerId)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                // Indices: two undated Codex windows can share a label.
-                ForEach(rows.indices, id: \.self) { index in
-                    line(rows[index], placeholder: placeholder, loc)
+            ForEach(model.providerIds, id: \.self) { providerId in
+                let rows = model.ordered(providerId)
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(rows.first?.providerName ?? providerId)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    ForEach(rows) { row in
+                        line(row, placeholder: placeholder, loc)
+                    }
                 }
+                .padding(.vertical, 4)
             }
         } header: {
             Text(loc.t("Alerts per row", "행별 알림"))
@@ -849,19 +858,13 @@ private struct RowAlertList: View {
                        "체크한 행만 알림을 받으며, 기본값은 프로바이더의 주 행만 켜져 있습니다. 행에 지점을 따로 적으면 그 행은 위 설정 대신 그 값을 씁니다. 크레딧 행은 남은 크레딧 수량을 천 단위 쉼표 없이 적습니다(예: 500, 200, 0). Codex는 실제 잔액, Claude는 월 한도(보고하지 않으면 게이지 기준량)에서 남은 양과 비교합니다. 비우면 크레딧을 다 쓴 순간 알립니다."))
                 .font(.caption)
                 .foregroundStyle(.secondary)
+                .lineLimit(nil)
+                .fixedSize(horizontal: false, vertical: true)
         }
-    }
-
-    private var providerIds: [String] {
-        var seen: [String] = []
-        for row in model.rows where !seen.contains(where: { $0.caseInsensitiveCompare(row.providerId) == .orderedSame }) {
-            seen.append(row.providerId)
-        }
-        return seen
     }
 
     private func line(_ row: UsageRowRef, placeholder: String, _ loc: Loc) -> some View {
-        let key = RowShapes.key(row.providerId, row.label)
+        let key = row.id
         let on = UsageAlerts.isEnabled(model.settings, row.providerId, row.label, row.isPrimary)
         // A credits row's points are credits left, not percents, so it has its
         // own default.
@@ -892,7 +895,7 @@ private struct PointsField: View {
     let credits: Bool
     let apply: ([Double]) -> Void
     @EnvironmentObject var model: SettingsModel
-    @State private var text = ""
+    @TextState private var text = ""
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -943,6 +946,8 @@ private struct HotkeysPage: View {
                            "단축키를 누른 뒤 ⌃ ⌥ ⇧ ⌘ 중 하나 이상과 함께 새 키를 누르세요. Esc는 취소입니다. 설정 파일에는 Windows 이름(Ctrl, Alt, Shift, Win = ⌘)으로 저장됩니다."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .lineLimit(nil)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }

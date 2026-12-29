@@ -218,8 +218,16 @@ public actor CodexAppServerClient {
             } else if let result = root["result"] {
                 // Cached here rather than by the awaiting caller, so an update
                 // right behind this response merges into it.
-                if request.method == Self.rateLimitsReadMethod { latestRead = result }
+                if request.method == Self.rateLimitsReadMethod {
+                    guard result["rateLimits"]?.objectValue != nil else {
+                        request.continuation.resume(throwing: ProviderError("Missing Codex rateLimits snapshot"))
+                        return
+                    }
+                    latestRead = result
+                }
                 request.continuation.resume(returning: result)
+            } else {
+                request.continuation.resume(throwing: ProviderError("Missing result for \(request.method)"))
             }
             return
         }
