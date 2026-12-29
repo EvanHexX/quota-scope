@@ -176,6 +176,9 @@ public actor ClaudeUsageProvider: UsageProvider {
 
             let body = String(decoding: response.body, as: UTF8.self)
             let root = try JSONValue.parse(body)
+            // A JSON error or a changed schema must not replace real usage with
+            // the mapper's default zero-spend credits row.
+            guard Self.hasUsage(root) else { throw ProviderError("Missing Claude usage data") }
             dumpLastResponse(response.body)
             var usage = ClaudeUsageMapper.fromJSON(root, creditsFullAmount: creditsFullAmount)
             usage.statusText = sessionStatus(expiresAt, now)
@@ -190,6 +193,18 @@ public actor ClaudeUsageProvider: UsageProvider {
             nextFetchAt = now.addingTimeInterval(minPollInterval)
             return remember(withFallback(.stale, staleStatus()))
         }
+    }
+
+    private static func hasUsage(_ root: JSONValue) -> Bool {
+        if case .array(let limits)? = root["limits"], limits.contains(where: { $0.objectValue != nil }) {
+            return limits.filter { $0.objectValue != nil }.allSatisfy { $0["percent"]?.doubleValue != nil }
+        }
+        guard let object = root.objectValue else { return false }
+        return object.members.contains { key, value in
+            (key == "five_hour" || key == "seven_day" || key.hasPrefix("seven_day_"))
+                && value["utilization"]?.doubleValue != nil
+        } || root["extra_usage"]?["used_credits"]?.doubleValue != nil
+          || root["extra_usage"]?["utilization"]?.doubleValue != nil
     }
 
     private func remember(_ usage: ProviderUsage) -> ProviderUsage {

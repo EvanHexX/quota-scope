@@ -5,7 +5,24 @@ import Foundation
 // A row the user can show, order, and assign a shape to. isPrimary carries the
 // provider's own default so settings can resolve visibility for a row it has
 // never seen before. scope only names the row; the key stays id + label.
-public struct UsageRowRef: Equatable {
+public struct UsageRowRef: Equatable, Identifiable {
+    public var id: String { RowShapes.key(providerId, label) }
+
+    // The settings dictionaries have one entry per provider and English label.
+    // Duplicate windows with the same key share a single settings control.
+    public static func choices(_ usages: [ProviderUsage]) -> [UsageRowRef] {
+        var seen = Set<String>()
+        var result: [UsageRowRef] = []
+        for usage in usages {
+            for row in usage.rows {
+                let choice = UsageRowRef(providerId: usage.providerId, providerName: usage.displayName,
+                                         label: row.label, isPrimary: row.isPrimary, scope: row.scope)
+                if seen.insert(choice.id).inserted { result.append(choice) }
+            }
+        }
+        return result
+    }
+
     public var providerId: String
     public var providerName: String
     public var label: String

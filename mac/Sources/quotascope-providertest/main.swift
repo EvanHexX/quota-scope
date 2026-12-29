@@ -125,6 +125,17 @@ func codexTests() async {
     await crashing.close()
     setFakeMode("normal")
 
+    setFakeMode("malformed")
+    let malformed = CodexUsageProvider(settings: settings, environment: testEnvironment)
+    do {
+        _ = try await malformed.read()
+        check(false, "missing RPC result should throw")
+    } catch {
+        check("\(error)".contains("Missing result"), "malformed reply completes the pending request")
+    }
+    await malformed.close()
+    setFakeMode("normal")
+
     // A command that cannot start says so.
     var missing = ProviderSettings()
     missing.command = FileManager.default.temporaryDirectory.appendingPathComponent("no-such-codex").path
@@ -158,10 +169,11 @@ func codexTests() async {
         applicationsWithBundleID: { _ in [apps.appendingPathComponent("ChatGPT Classic.app").path,
                                           apps.appendingPathComponent("Codex.app").path,
                                           apps.appendingPathComponent("ChatGPT.app").path] },
-        isExecutable: { FileManager.default.fileExists(atPath: $0) })
+        isExecutable: { $0.hasPrefix(apps.path + "/") && FileManager.default.fileExists(atPath: $0) })
     let spec = CodexCommandResolver.resolve(nil, environment: bundleEnvironment)
     check(spec?.source == .appBundle, "bundled codex found")
-    check(spec?.bundlePath?.hasSuffix("ChatGPT.app") == true, "highest com.openai.codex app wins, Classic skipped: \(spec?.bundlePath ?? "nil")")
+    check(spec?.bundlePath == apps.appendingPathComponent("ChatGPT.app").path,
+          "highest com.openai.codex app wins, Classic skipped: \(spec?.bundlePath ?? "nil")")
     check(spec?.version == "0.162.0-alpha.17.2", "bundled CLI version from codex-package.json: \(spec?.version ?? "nil")")
     check(spec?.arguments == ["app-server"], "bundled codex runs app-server")
     if let spec {
@@ -267,6 +279,11 @@ func claudeTests() async {
     check(usage.state == .stale && usage.statusText.hasPrefix("Stale - last "), "claude stale: \(usage.statusText)")
     check(usage.rows.count == 3, "claude stale keeps rows")
 
+    clock.value += 61
+    transport.replies.value = [.status(200, #"{"limits":[{}]}"#)]
+    usage = try! await provider.read()
+    check(usage.state == .stale && usage.rows.count == 3, "invalid Claude success keeps the previous windows")
+
     // 401 pauses polling and asks Claude Code to renew (recovery).
     clock.value += 61
     transport.replies.value = [.status(401, "")]
@@ -370,6 +387,26 @@ func payloadTests() {
     check(parsed("not json") == nil, "claude payload that is not JSON is unreadable")
 }
 
+func rowChoiceTests() {
+    let codex = RateLimitMapper.fromJSONResult(try! JSONValue.parse(
+        #"{"rateLimits":{"primary":{"usedPercent":30,"windowDurationMins":10080},"credits":{"hasCredits":true,"balance":"50"}}}"#),
+        creditsFullAmount: 100)
+    let claude = ClaudeUsageMapper.fromJSON(try! JSONValue.parse(
+        #"{"limits":[{"group":"weekly","percent":10},{"group":"weekly","percent":20,"scope":{"model":{"display_name":"Fable"}}}]}"#),
+        creditsFullAmount: 100)
+    let rows = UsageRowRef.choices([codex, claude])
+    check(rows.map(\.id) == ["codex|7d", "codex|Credits", "claude|7d", "claude|7d Fable", "claude|Credits"],
+          "weekly and credit controls have stable provider-specific IDs")
+    var settings = AppSettings()
+    settings.rowVisibility = ["codex|Credits": true, "claude|Credits": false]
+    let sections = RowLayout.sections(settings, [codex, claude])
+    check(sections[0].rows.contains { $0.label == "Credits" } && !sections[1].rows.contains { $0.label == "Credits" },
+          "Codex credits toggle independently from Claude")
+    check(UsageRowRef.choices([claude, codex, claude]).map(\.id) == rows.suffix(3).map(\.id) + rows.prefix(2).map(\.id),
+          "duplicate settings keys collapse within each provider")
+}
+
+rowChoiceTests()
 await codexTests()
 await claudeTests()
 payloadTests()
